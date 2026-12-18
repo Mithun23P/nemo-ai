@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: nemo-ai-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.14.0
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        value: "*"
+      - key: DB_PATH
+        value: ./data/nemo.db
+      # Optional: add GEMINI_API_KEY or OPENAI_API_KEY in Render Dashboard
