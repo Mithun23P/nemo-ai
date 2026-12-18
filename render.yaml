@@ -2,6 +2,7 @@ services:
   - type: web
     name: nemo-ai-backend
     runtime: node
+    plan: free
     rootDir: backend
     buildCommand: npm install
     startCommand: npm start
@@ -15,4 +16,3 @@ services:
         value: "*"
       - key: DB_PATH
         value: ./data/nemo.db
-      # Optional: add GEMINI_API_KEY or OPENAI_API_KEY in Render Dashboard
