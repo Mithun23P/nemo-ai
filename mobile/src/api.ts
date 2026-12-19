@@ -20,6 +20,24 @@ const DEFAULT_BASE_URL = ENV_API_URL || FALLBACK_DEV_URL;
 let apiBaseUrl = DEFAULT_BASE_URL;
 let authToken: string | null = null;
 
+export class ApiError extends Error {
+  status?: number;
+  isNetworkError: boolean;
+  isTimeout: boolean;
+
+  constructor(message: string, opts?: { status?: number; isNetworkError?: boolean; isTimeout?: boolean }) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = opts?.status;
+    this.isNetworkError = Boolean(opts?.isNetworkError);
+    this.isTimeout = Boolean(opts?.isTimeout);
+  }
+}
+
+export function isAuthFailureError(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 401 || err.status === 403);
+}
+
 export function getEnvApiUrl() {
   return ENV_API_URL;
 }
@@ -43,34 +61,45 @@ export function setAuthToken(token: string | null) {
 
 export async function apiRequest<T = any>(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit & { timeoutMs?: number } = {}
 ): Promise<T> {
+  const { timeoutMs = 45000, ...fetchOpts } = options;
   const headers: Record<string, string> = {
-    ...(options.headers as Record<string, string> || {}),
+    ...(fetchOpts.headers as Record<string, string> || {}),
   };
 
-  if (!(options.body instanceof FormData)) {
+  if (!(fetchOpts.body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
   }
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
 
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl}${path}`, {
-      ...options,
+      ...fetchOpts,
       headers,
+      ...(controller ? { signal: controller.signal } : {}),
     });
-  } catch {
-    throw new Error(
-      `Unable to reach Nemo server (${apiBaseUrl}). Check your internet connection or wait a moment if the server is waking up.`
+  } catch (err: any) {
+    const isTimeout = err?.name === 'AbortError';
+    throw new ApiError(
+      isTimeout
+        ? 'Nemo server is taking a moment to wake up. Please try again in a few seconds.'
+        : `Unable to reach Nemo server (${apiBaseUrl}). Check your internet connection or wait a moment if the server is waking up.`,
+      { isNetworkError: !isTimeout, isTimeout }
     );
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error || `Request failed (${res.status})`);
+    throw new ApiError(data?.error || `Request failed (${res.status})`, { status: res.status });
   }
   return data as T;
 }
@@ -99,5 +128,6 @@ export async function uploadStatementFile(file: {
   return apiRequest('/api/statements/upload', {
     method: 'POST',
     body: form,
+    timeoutMs: 60000,
   });
 }

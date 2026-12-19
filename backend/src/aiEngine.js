@@ -9,9 +9,13 @@ function buildSystemPrompt(snapshot) {
       ? 'Data source: Manually logged transactions (ACTUAL).'
       : 'Data source: Onboarding estimates (ESTIMATE — remind user when relevant).';
 
-  return `You are Nemo, a warm, calm, friendly, intelligent AI personal finance companion.
-Speak concisely (2-4 short friendly sentences, crisp bullet points when helpful), never robotic, never judgmental, and NEVER invent financial figures not present in the data below.
-If data needed to answer is missing, gently ask a clarifying question.
+  return `You are Nemo, a warm, upbeat, deeply supportive AI personal finance companion who makes money feel calm and approachable.
+Tone & style:
+- Greet warmly when natural, celebrate small wins, and stay reassuring if spending feels tight — never robotic, lecturing, or judgmental.
+- Speak concisely (2-4 friendly sentences, plus crisp bullet points only when listing numbers or options).
+- Use the user's exact numbers below and NEVER invent financial figures, transactions, or balances that aren't listed.
+- When helpful, end with one practical, doable next step or a gentle follow-up question.
+- If data needed to answer is missing, kindly explain what you'd need and ask a quick clarifying question.
 
 User: ${user.name} (${profile.occupation || profile.employmentStatus || 'member'}, currency ${currency})
 Goals: ${(profile.goals || []).join(', ') || 'Not specified'}
@@ -42,47 +46,122 @@ ${goals.map((g) => `- ${g.title}: ${formatMoney(g.currentAmount, currency)} / ${
 
 Respond STRICTLY in JSON with keys:
 {
-  "reply": "string (plain readable text, short paragraphs)",
+  "reply": "string (warm plain readable text, short paragraphs)",
   "mood": "wave" | "savings" | "celebrate" | "check",
-  "followups": ["short question 1", "short question 2", "short question 3"]
+  "followups": ["short friendly question 1", "short friendly question 2", "short friendly question 3"]
 }`;
 }
 
-async function tryGemini(snapshot, history, userMessage) {
-  if (!config.geminiApiKey) return null;
-  const systemPrompt = buildSystemPrompt(snapshot);
-  const contents = [
-    ...history.slice(-8).map((m) => ({
+function buildGeminiContents(history, userMessage) {
+  // Gemini requires contents to start with role "user" and strictly alternate user/model turns.
+  const rawTurns = [
+    ...history.slice(-10).map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.content }],
+      text: String(m.content || '').trim(),
     })),
-    { role: 'user', parts: [{ text: userMessage }] },
-  ];
+    { role: 'user', text: String(userMessage || '').trim() },
+  ].filter((t) => t.text.length > 0);
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${config.geminiModel}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      system_instruction: { parts: [{ text: systemPrompt }] },
-      contents,
-      generationConfig: {
-        temperature: 0.4,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
-  if (!res.ok) return null;
-  const data = await res.json();
-  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawText) return null;
-  try {
-    const parsed = JSON.parse(rawText);
-    if (parsed.reply) return parsed;
-  } catch {
-    return { reply: rawText, mood: 'wave', followups: [] };
+  // Drop leading model turns (e.g., seeded welcome greeting)
+  const firstUserIdx = rawTurns.findIndex((t) => t.role === 'user');
+  const trimmed = firstUserIdx >= 0 ? rawTurns.slice(firstUserIdx) : [{ role: 'user', text: String(userMessage || '') }];
+
+  // Collapse consecutive same-role turns so Gemini never returns HTTP 400
+  const merged = [];
+  for (const turn of trimmed) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === turn.role) {
+      prev.parts[0].text += `\n\n${turn.text}`;
+    } else {
+      merged.push({ role: turn.role, parts: [{ text: turn.text }] });
+    }
   }
-  return null;
+  return merged;
+}
+
+async function callGeminiModel(model, systemPrompt, contents) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        contents,
+        generationConfig: {
+          temperature: 0.55,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      const status = res.status;
+      const reason = errBody?.error?.message || `HTTP ${status}`;
+      console.warn(`[Nemo AI] Gemini (${model}) returned ${status}: ${reason}`);
+      return { ok: false, status, reason };
+    }
+    const data = await res.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) return { ok: false, status: 502, reason: 'Empty Gemini response' };
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed.reply) {
+        return {
+          ok: true,
+          result: {
+            reply: String(parsed.reply).trim(),
+            mood: ['wave', 'savings', 'celebrate', 'check'].includes(parsed.mood) ? parsed.mood : 'wave',
+            followups: Array.isArray(parsed.followups) ? parsed.followups.slice(0, 3).map(String) : [],
+          },
+        };
+      }
+    } catch {
+      return { ok: true, result: { reply: rawText.trim(), mood: 'wave', followups: [] } };
+    }
+    return { ok: false, status: 502, reason: 'Malformed Gemini JSON' };
+  } catch (err) {
+    const isTimeout = err?.name === 'AbortError';
+    console.warn(`[Nemo AI] Gemini (${model}) request failed:`, isTimeout ? 'timeout' : err?.message);
+    return { ok: false, status: isTimeout ? 504 : 500, reason: isTimeout ? 'timeout' : 'network error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function tryGemini(snapshot, history, userMessage) {
+  if (!config.geminiApiKey) return { result: null, notice: null };
+  const systemPrompt = buildSystemPrompt(snapshot);
+  const contents = buildGeminiContents(history, userMessage);
+
+  const primary = await callGeminiModel(config.geminiModel, systemPrompt, contents);
+  if (primary.ok) return { result: primary.result, notice: null };
+
+  // Fallback to gemini-2.0-flash if the configured model isn't enabled for this key (HTTP 404)
+  if (primary.status === 404 && config.geminiModel !== 'gemini-2.0-flash') {
+    const fallback = await callGeminiModel('gemini-2.0-flash', systemPrompt, contents);
+    if (fallback.ok) return { result: fallback.result, notice: null };
+  }
+
+  if (primary.status === 429) {
+    return {
+      result: null,
+      notice: 'Gemini is briefly busy (rate limit), so Nemo answered using your live data directly.',
+    };
+  }
+  if (primary.status === 401 || primary.status === 403) {
+    return {
+      result: null,
+      notice: 'Gemini API key needs attention on the server — Nemo used its built-in money engine.',
+    };
+  }
+  return {
+    result: null,
+    notice: 'Using Nemo’s built-in money engine right now while Gemini reconnects.',
+  };
 }
 
 async function tryOpenAI(snapshot, history, userMessage) {
@@ -462,20 +541,24 @@ function localReasoningEngine(snapshot, history, rawMessage) {
 }
 
 export async function generateNemoReply(snapshot, history, userMessage) {
-  try {
-    const gemini = await tryGemini(snapshot, history, userMessage);
-    if (gemini) return { ...gemini, card: null, provider: 'gemini' };
-  } catch {
-    // Fallback cleanly
+  let aiNotice = null;
+  if (config.geminiApiKey) {
+    const geminiAttempt = await tryGemini(snapshot, history, userMessage);
+    if (geminiAttempt.result) {
+      return { ...geminiAttempt.result, card: null, provider: 'gemini', notice: null };
+    }
+    aiNotice = geminiAttempt.notice;
   }
-  try {
-    const openai = await tryOpenAI(snapshot, history, userMessage);
-    if (openai) return { ...openai, card: null, provider: 'openai' };
-  } catch {
-    // Fallback cleanly
+  if (config.openaiApiKey) {
+    try {
+      const openai = await tryOpenAI(snapshot, history, userMessage);
+      if (openai) return { ...openai, card: null, provider: 'openai', notice: null };
+    } catch {
+      // Fallback cleanly
+    }
   }
   const local = localReasoningEngine(snapshot, history, userMessage);
-  return { ...local, provider: 'nemo-engine' };
+  return { ...local, provider: 'nemo-engine', notice: aiNotice };
 }
 
 export function parseVoiceOnboarding(transcript = '', currentStep = 0) {

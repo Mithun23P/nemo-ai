@@ -59,6 +59,9 @@ app.get('/api/health', (_req, res) => {
     service: 'nemo-ai-backend',
     version: '1.0.0',
     aiMode: config.geminiApiKey ? 'gemini' : config.openaiApiKey ? 'openai' : 'nemo-engine',
+    geminiConfigured: Boolean(config.geminiApiKey),
+    geminiModel: config.geminiApiKey ? config.geminiModel : null,
+    openaiConfigured: Boolean(config.openaiApiKey),
     time: new Date().toISOString(),
   });
 });
@@ -833,6 +836,7 @@ app.post('/api/chat/conversations/:id/messages', auth, async (req, res) => {
       card: aiResult.card || null,
       followups: aiResult.followups || [],
       provider: aiResult.provider || 'nemo-engine',
+      notice: aiResult.notice || null,
       createdAt: aiTime,
     },
   });

@@ -20,7 +20,8 @@ function base64url(input) {
   return Buffer.from(input).toString('base64url');
 }
 
-export function createToken(payload, expiresInDays = 30) {
+// Generous 90-day session lifetime so mobile users stay signed in
+export function createToken(payload, expiresInDays = 90) {
   const header = base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const exp = Math.floor(Date.now() / 1000) + expiresInDays * 86400;
   const body = base64url(JSON.stringify({ ...payload, exp }));
@@ -60,11 +61,17 @@ export function requireAuth(db) {
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
     const payload = verifyToken(token);
     if (!payload?.userId) {
-      return res.status(401).json({ error: 'Please sign in to continue.' });
+      return res.status(401).json({
+        error: 'Your session expired or is invalid. Please sign in again.',
+        code: 'TOKEN_INVALID',
+      });
     }
     const user = db.prepare('SELECT id, email, name, currency, avatar_color, onboarding_completed, is_demo, created_at FROM users WHERE id = ?').get(payload.userId);
     if (!user) {
-      return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+      return res.status(401).json({
+        error: 'Account not found (if the server recently restarted on a free host, please sign in or create your account again).',
+        code: 'USER_NOT_FOUND',
+      });
     }
     req.user = user;
     next();

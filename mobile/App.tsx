@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -9,6 +9,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import {
   Nunito_400Regular,
@@ -37,6 +38,7 @@ import { SettingsScreen } from './src/screens/SettingsScreen';
 function BottomTabBar() {
   const { activeTab, setActiveTab } = useApp();
   const insets = useSafeAreaInsets();
+  const [nemoTapCount, setNemoTapCount] = useState(0);
 
   const items: { key: TabKey; label: string; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap }[] = [
     { key: 'home', label: 'Home', icon: 'home-outline', activeIcon: 'home' },
@@ -55,11 +57,23 @@ function BottomTabBar() {
             return (
               <Pressable
                 key={item.key}
-                onPress={() => setActiveTab('chat')}
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  }
+                  setNemoTapCount((n) => n + 1);
+                  setActiveTab('chat');
+                }}
                 style={[styles.centerTabBtn, active && styles.centerTabActive]}
                 accessibilityLabel="Ask Nemo AI"
               >
-                <NemoMascot mood={active ? 'celebrate' : 'wave'} size={44} showHalo={false} showMoodChip={false} />
+                <NemoMascot
+                  mood={active ? 'celebrate' : 'wave'}
+                  size={44}
+                  showHalo={false}
+                  showMoodChip={false}
+                  bounceKey={nemoTapCount}
+                />
               </Pressable>
             );
           }

@@ -26,7 +26,7 @@ export const config = {
   corsOrigin: (process.env.CORS_ORIGIN || '*').trim(),
   dbPath: path.resolve(BACKEND_ROOT, process.env.DB_PATH || './data/nemo.db'),
   geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+  geminiModel: (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim(),
   openaiApiKey: (process.env.OPENAI_API_KEY || '').trim(),
-  openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+  openaiModel: (process.env.OPENAI_MODEL || 'gpt-4o-mini').trim(),
 };

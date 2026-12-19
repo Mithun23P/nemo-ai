@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -30,6 +31,83 @@ const DEFAULT_PROMPTS = [
   'How much am I spending on subscriptions?',
   'How can I reduce my monthly expenses?',
 ];
+
+const STARTER_TILES = [
+  {
+    label: 'Left this month',
+    prompt: 'How much money do I have left this month?',
+    icon: 'wallet-outline' as const,
+    bg: colors.mintSoft,
+    fg: colors.mintDeep,
+  },
+  {
+    label: 'Can I afford $250?',
+    prompt: 'Can I afford a $250 treat this week?',
+    icon: 'cart-outline' as const,
+    bg: colors.goldSoft,
+    fg: '#B7791F',
+  },
+  {
+    label: 'Subscription audit',
+    prompt: 'How much am I spending on subscriptions?',
+    icon: 'repeat-outline' as const,
+    bg: colors.lavenderSoft,
+    fg: colors.lavender,
+  },
+  {
+    label: 'Save more easily',
+    prompt: 'How can I reduce my monthly expenses?',
+    icon: 'sparkles-outline' as const,
+    bg: colors.coralSoft,
+    fg: colors.coral,
+  },
+];
+
+const THINKING_PHRASES = [
+  'Checking your numbers…',
+  'Doing the quick math…',
+  'Putting together your best tip…',
+];
+
+function TypingDots() {
+  const d1 = useRef(new Animated.Value(0)).current;
+  const d2 = useRef(new Animated.Value(0)).current;
+  const d3 = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const makePulse = (val: Animated.Value, delay: number) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(delay),
+          Animated.timing(val, { toValue: -5, duration: 280, useNativeDriver: true }),
+          Animated.timing(val, { toValue: 0, duration: 280, useNativeDriver: true }),
+          Animated.delay(Math.max(0, 420 - delay)),
+        ])
+      );
+    const l1 = makePulse(d1, 0);
+    const l2 = makePulse(d2, 140);
+    const l3 = makePulse(d3, 280);
+    l1.start();
+    l2.start();
+    l3.start();
+    return () => {
+      l1.stop();
+      l2.stop();
+      l3.stop();
+    };
+  }, [d1, d2, d3]);
+
+  return (
+    <View style={styles.dotsRow}>
+      {[d1, d2, d3].map((anim, i) => (
+        <Animated.View
+          key={i}
+          style={[styles.typingDot, { transform: [{ translateY: anim }] }]}
+        />
+      ))}
+    </View>
+  );
+}
 
 function EmbeddedChatCard({ card }: { card: ChatCard }) {
   const toneColor = (t?: string) =>
@@ -95,9 +173,23 @@ export function ChatScreen() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [listening, setListening] = useState(false);
   const [readAloud, setReadAloud] = useState(false);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [headerBounce, setHeaderBounce] = useState(0);
+  const [thinkingIdx, setThinkingIdx] = useState(0);
 
   const scrollRef = useRef<ScrollView>(null);
   const insets = useSafeAreaInsets();
+
+  useEffect(() => {
+    if (!sending) {
+      setThinkingIdx(0);
+      return;
+    }
+    const id = setInterval(() => {
+      setThinkingIdx((i) => (i + 1) % THINKING_PHRASES.length);
+    }, 1800);
+    return () => clearInterval(id);
+  }, [sending]);
 
   const scrollToEnd = () => {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
@@ -206,6 +298,8 @@ export function ChatScreen() {
       ]);
       const nextMood = res.assistantMessage.mood || 'wave';
       setMood(nextMood);
+      setHeaderBounce((n) => n + 1);
+      setAiNotice(res.assistantMessage.notice || null);
 
       if (readAloud && Platform.OS !== 'web') {
         Speech.stop();
@@ -276,11 +370,21 @@ export function ChatScreen() {
           </Pressable>
 
           <View style={styles.hCenter}>
-            <NemoMascot mood={mood} size={52} showHalo={sending || listening} />
+            <NemoMascot
+              mood={mood}
+              size={52}
+              showHalo={sending || listening}
+              showMoodChip={false}
+              bounceKey={headerBounce}
+              onPress={() => {
+                setHeaderBounce((n) => n + 1);
+                showToast('Hey! Ask me anything about your money ✨', 'mint');
+              }}
+            />
             <View style={{ marginLeft: 8 }}>
               <Text style={styles.hTitle}>Nemo</Text>
               <Text style={styles.hStatus}>
-                {sending ? 'Checking your numbers…' : listening ? 'Listening…' : convTitle}
+                {sending ? THINKING_PHRASES[thinkingIdx] : listening ? 'Listening…' : convTitle}
               </Text>
             </View>
           </View>
@@ -315,6 +419,39 @@ export function ChatScreen() {
               <Text style={styles.disclaimerText}>Grounded in your Nemo data · Educational only</Text>
             </View>
 
+            {aiNotice ? (
+              <Pressable onPress={() => setAiNotice(null)} style={styles.noticeBanner}>
+                <Ionicons name="information-circle-outline" size={14} color="#9A6700" style={{ marginRight: 6 }} />
+                <Text style={styles.noticeText}>{aiNotice}</Text>
+              </Pressable>
+            ) : null}
+
+            {messages.length <= 1 ? (
+              <Card style={styles.welcomeCard}>
+                <View style={styles.welcomeTop}>
+                  <NemoMascot mood="wave" size={68} showHalo={false} showMoodChip={false} />
+                  <View style={{ flex: 1, marginLeft: 10 }}>
+                    <Text style={styles.welcomeTitle}>Hi! What can we check today?</Text>
+                    <Text style={styles.welcomeSub}>
+                      Tap a quick topic below or ask in plain English — zero judgment, real math.
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.starterGrid}>
+                  {STARTER_TILES.map((tile) => (
+                    <Pressable
+                      key={tile.label}
+                      onPress={() => sendMessage(tile.prompt)}
+                      style={[styles.starterTile, { backgroundColor: tile.bg }]}
+                    >
+                      <Ionicons name={tile.icon} size={17} color={tile.fg} style={{ marginBottom: 4 }} />
+                      <Text style={[styles.starterLabel, { color: tile.fg }]}>{tile.label}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </Card>
+            ) : null}
+
             {messages.map((m) => {
               const isUser = m.role === 'user';
               return (
@@ -333,8 +470,8 @@ export function ChatScreen() {
             {sending ? (
               <View style={[styles.msgRow, styles.msgLeft]}>
                 <View style={[styles.bubble, styles.bubbleAi, styles.typingBubble]}>
-                  <ActivityIndicator size="small" color={colors.mint} />
-                  <Text style={styles.typingText}>Thinking with your numbers…</Text>
+                  <TypingDots />
+                  <Text style={styles.typingText}>{THINKING_PHRASES[thinkingIdx]}</Text>
                 </View>
               </View>
             ) : null}
@@ -526,6 +663,73 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semiBold,
     fontSize: 13,
     color: colors.muted,
+  },
+  dotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginRight: 4,
+    height: 16,
+  },
+  typingDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: colors.mint,
+  },
+  noticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.goldSoft,
+    borderRadius: radius.md,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    marginBottom: 10,
+  },
+  noticeText: {
+    flex: 1,
+    fontFamily: fonts.bold,
+    fontSize: 11.5,
+    color: '#9A6700',
+    lineHeight: 16,
+  },
+  welcomeCard: {
+    marginBottom: 14,
+    padding: 14,
+    backgroundColor: '#FFFFFF',
+    borderColor: colors.mintBorder,
+  },
+  welcomeTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  welcomeTitle: {
+    fontFamily: fonts.extraBold,
+    fontSize: 15,
+    color: colors.ink,
+  },
+  welcomeSub: {
+    fontFamily: fonts.medium,
+    fontSize: 12,
+    color: colors.muted,
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  starterGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  starterTile: {
+    width: '48.4%',
+    borderRadius: radius.md,
+    paddingVertical: 10,
+    paddingHorizontal: 11,
+  },
+  starterLabel: {
+    fontFamily: fonts.extraBold,
+    fontSize: 12.5,
   },
   embedCard: {
     marginTop: 10,

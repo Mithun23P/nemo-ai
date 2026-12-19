@@ -178,6 +178,7 @@ export interface ChatMessage {
   card?: ChatCard | null;
   followups?: string[];
   provider?: string;
+  notice?: string | null;
   createdAt?: string;
 }
 
