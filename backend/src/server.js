@@ -32,7 +32,7 @@ app.use(
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '15mb' }));
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -331,19 +331,50 @@ app.get('/api/statements', auth, (req, res) => {
   });
 });
 
-app.post('/api/statements/upload', auth, upload.single('file'), async (req, res) => {
-  if (!req.file) {
-    console.warn('[Statement Upload] No file received in request');
+app.post('/api/statements/upload', auth, (req, res, next) => {
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (ct.includes('application/json')) return next();
+  return upload.any()(req, res, next);
+}, async (req, res) => {
+  let fileBuffer = null;
+  let originalname = 'statement.pdf';
+  let mimetype = 'application/pdf';
+  let size = 0;
+
+  if (req.body && req.body.base64) {
+    // Direct base64 JSON upload (bypasses Android multipart boundary issues)
+    const rawB64 = String(req.body.base64).replace(/^data:[^;]+;base64,/, '').trim();
+    fileBuffer = Buffer.from(rawB64, 'base64');
+    originalname = String(req.body.filename || req.body.name || 'statement.pdf').trim();
+    mimetype = String(req.body.mimeType || req.body.type || 'application/pdf').trim();
+    size = fileBuffer.length;
+  } else {
+    const uploaded = req.file || (Array.isArray(req.files) && req.files.length > 0 ? req.files[0] : null);
+    if (uploaded) {
+      fileBuffer = uploaded.buffer;
+      originalname = uploaded.originalname || 'statement.pdf';
+      mimetype = uploaded.mimetype || 'application/pdf';
+      size = uploaded.size || uploaded.buffer?.length || 0;
+    }
+  }
+
+  if (!fileBuffer || fileBuffer.length === 0) {
+    console.warn('[Statement Upload] No file received in request', {
+      contentType: req.headers['content-type'],
+      bodyKeys: req.body ? Object.keys(req.body) : [],
+      filesCount: Array.isArray(req.files) ? req.files.length : 0,
+    });
     return res.status(400).json({ error: 'No file received. Please choose a PDF or CSV bank statement.' });
   }
 
   console.log('[Statement Upload] Received:', {
-    originalname: req.file.originalname,
-    mimetype: req.file.mimetype,
-    size: req.file.size,
+    originalname,
+    mimetype,
+    size,
+    mode: req.body?.base64 ? 'base64-json' : 'multipart',
   });
 
-  const parsed = await parseStatementBuffer(req.file.buffer, req.file.originalname, req.file.mimetype);
+  const parsed = await parseStatementBuffer(fileBuffer, originalname, mimetype);
   const now = new Date().toISOString();
   const stmtId = newId('stmt');
 
@@ -351,7 +382,7 @@ app.post('/api/statements/upload', auth, upload.single('file'), async (req, res)
     db.prepare(`
       INSERT INTO bank_statements (id, user_id, filename, file_type, file_size, status, error_message, confirmed, created_at)
       VALUES (?, ?, ?, ?, ?, 'error', ?, 0, ?)
-    `).run(stmtId, req.user.id, req.file.originalname, req.file.mimetype || 'application/pdf', req.file.size, parsed.error, now);
+    `).run(stmtId, req.user.id, originalname, mimetype || 'application/pdf', size, parsed.error, now);
     return res.status(422).json({ id: stmtId, error: parsed.error, previewText: parsed.previewText });
   }
 
@@ -361,9 +392,9 @@ app.post('/api/statements/upload', auth, upload.single('file'), async (req, res)
   `).run(
     stmtId,
     req.user.id,
-    req.file.originalname,
-    req.file.mimetype || 'application/pdf',
-    req.file.size,
+    originalname,
+    mimetype || 'application/pdf',
+    size,
     JSON.stringify(parsed.summary),
     JSON.stringify(parsed.transactions),
     now
@@ -371,9 +402,9 @@ app.post('/api/statements/upload', auth, upload.single('file'), async (req, res)
 
   res.status(201).json({
     id: stmtId,
-    filename: req.file.originalname,
-    fileType: req.file.mimetype || 'application/pdf',
-    fileSize: req.file.size,
+    filename: originalname,
+    fileType: mimetype || 'application/pdf',
+    fileSize: size,
     status: 'extracted',
     summary: parsed.summary,
     transactions: parsed.transactions,

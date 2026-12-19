@@ -59,16 +59,23 @@ export function setAuthToken(token: string | null) {
   authToken = token;
 }
 
+function isFormDataBody(body: any): boolean {
+  if (!body) return false;
+  if (typeof FormData !== 'undefined' && body instanceof FormData) return true;
+  // React Native Hermes FormData polyfill check
+  return typeof body === 'object' && Array.isArray(body._parts);
+}
+
 export async function apiRequest<T = any>(
   path: string,
-  options: RequestInit & { timeoutMs?: number } = {}
+  options: RequestInit & { timeoutMs?: number; isFormData?: boolean } = {}
 ): Promise<T> {
-  const { timeoutMs = 45000, ...fetchOpts } = options;
+  const { timeoutMs = 45000, isFormData = false, ...fetchOpts } = options;
   const headers: Record<string, string> = {
     ...(fetchOpts.headers as Record<string, string> || {}),
   };
 
-  if (!(fetchOpts.body instanceof FormData)) {
+  if (!isFormData && !isFormDataBody(fetchOpts.body)) {
     headers['Content-Type'] = 'application/json';
   }
   if (authToken) {
@@ -134,6 +141,56 @@ function inferStatementFileMeta(file: { name?: string; mimeType?: string }) {
   return { name, type };
 }
 
+async function readUriAsBase64(uri: string): Promise<string> {
+  const resp = await fetch(uri);
+  const blob = await resp.blob();
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      if (commaIdx >= 0) {
+        resolve(result.slice(commaIdx + 1));
+      } else if (result) {
+        resolve(result);
+      } else {
+        reject(new Error('Could not read file contents.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Could not read selected file.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function uploadViaXhr(form: FormData, timeoutMs = 60000): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${apiBaseUrl}/api/statements/upload`);
+    xhr.timeout = timeoutMs;
+    if (authToken) xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+    xhr.onload = () => {
+      let data: any = {};
+      try {
+        data = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+      } else {
+        reject(new ApiError(data?.error || `Upload failed (${xhr.status})`, { status: xhr.status }));
+      }
+    };
+    xhr.onerror = () => {
+      reject(new ApiError(`Unable to reach Nemo server (${apiBaseUrl}).`, { isNetworkError: true }));
+    };
+    xhr.ontimeout = () => {
+      reject(new ApiError('Upload timed out. Please try again.', { isTimeout: true }));
+    };
+    xhr.send(form);
+  });
+}
+
 export async function uploadStatementFile(file: {
   uri: string;
   name: string;
@@ -141,26 +198,44 @@ export async function uploadStatementFile(file: {
   webFile?: File;
 }) {
   const { name, type } = inferStatementFileMeta(file);
-  const form = new FormData();
 
+  // Web: multipart FormData using the actual File object
   if (Platform.OS === 'web' && file.webFile) {
+    const form = new FormData();
     form.append('file', file.webFile, name);
-  } else if (Platform.OS === 'web') {
-    const resp = await fetch(file.uri);
-    const blob = await resp.blob();
-    form.append('file', new File([blob], name, { type }), name);
-  } else {
-    // Do NOT set Content-Type header manually so React Native attaches the multipart boundary
-    form.append('file', {
-      uri: file.uri,
-      name,
-      type,
-    } as any);
+    return apiRequest('/api/statements/upload', {
+      method: 'POST',
+      body: form,
+      isFormData: true,
+      timeoutMs: 60000,
+    });
   }
 
-  return apiRequest('/api/statements/upload', {
-    method: 'POST',
-    body: form,
-    timeoutMs: 60000,
-  });
+  // Native (Android / iOS): try reliable base64 JSON upload first so OkHttp/Hermes
+  // multipart boundary bugs can never cause "No file received"
+  try {
+    const base64 = await readUriAsBase64(file.uri);
+    if (base64 && base64.length > 0) {
+      return await apiRequest('/api/statements/upload', {
+        method: 'POST',
+        body: JSON.stringify({ filename: name, mimeType: type, base64 }),
+        timeoutMs: 60000,
+      });
+    }
+  } catch (err: any) {
+    // If the server responded with a real validation error (e.g. 422 password-protected PDF),
+    // rethrow immediately instead of retrying via multipart.
+    if (err instanceof ApiError && (err.status === 422 || err.status === 401 || err.status === 403)) {
+      throw err;
+    }
+  }
+
+  // Fallback: XMLHttpRequest multipart FormData (no manual Content-Type header)
+  const form = new FormData();
+  form.append('file', {
+    uri: file.uri,
+    name,
+    type,
+  } as any);
+  return uploadViaXhr(form, 60000);
 }
