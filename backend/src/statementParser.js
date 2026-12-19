@@ -233,9 +233,8 @@ export function summarizeExtractedTransactions(items) {
 }
 
 export async function parseStatementBuffer(buffer, filename = 'statement.pdf', mimetype = '') {
-  const lowerName = filename.toLowerCase();
-  const isPdf = lowerName.endsWith('.pdf') || mimetype.includes('pdf');
-  const isCsvOrTxt = lowerName.endsWith('.csv') || lowerName.endsWith('.txt') || mimetype.startsWith('text/');
+  const lowerName = String(filename || '').toLowerCase();
+  const lowerMime = String(mimetype || '').toLowerCase();
 
   if (!buffer || buffer.length === 0) {
     return {
@@ -244,10 +243,21 @@ export async function parseStatementBuffer(buffer, filename = 'statement.pdf', m
     };
   }
 
+  // Detect PDF by extension, MIME type, OR PDF magic header bytes (%PDF-)
+  const hasPdfHeader = buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+  const isPdf = lowerName.endsWith('.pdf') || lowerMime.includes('pdf') || hasPdfHeader;
+  const isCsv =
+    lowerName.endsWith('.csv') ||
+    lowerMime === 'text/csv' ||
+    lowerMime === 'text/comma-separated-values' ||
+    lowerMime === 'application/csv';
+  const isTxt = lowerName.endsWith('.txt') || lowerMime.startsWith('text/plain');
+  const isCsvOrTxt = isCsv || isTxt;
+
   if (!isPdf && !isCsvOrTxt) {
     return {
       ok: false,
-      error: 'Unsupported file type. Please upload a PDF, CSV, or TXT bank statement.',
+      error: `Unsupported file format (${filename || lowerMime || 'unknown'}). Please choose a .pdf or .csv bank statement.`,
     };
   }
 
@@ -260,23 +270,36 @@ export async function parseStatementBuffer(buffer, filename = 'statement.pdf', m
       extractedText = buffer.toString('utf8');
     }
   } catch (err) {
+    const errName = String(err?.name || '');
+    const errMsg = String(err?.message || '');
+    console.warn('[Statement Parser] Read failed:', { filename, mimetype, size: buffer.length, errName, errMsg });
+
+    if (isPdf && (errName === 'PasswordException' || /password|encrypt/i.test(errMsg))) {
+      return {
+        ok: false,
+        error: 'This PDF is password-protected. Please unlock it or export an unprotected PDF/CSV from your bank and upload it again.',
+      };
+    }
+
     return {
       ok: false,
       error: isPdf
-        ? 'Could not read this PDF. It may be password-protected, scanned as an image, or corrupted. Try exporting a text-based PDF or CSV from your bank.'
-        : 'Could not read this text file. Please check the file encoding and try again.',
+        ? 'Could not read this PDF file — it may be corrupted or exported in an unsupported format. Try re-downloading a digital PDF or CSV from your bank.'
+        : 'Could not read this text/CSV file. Please check the file encoding (UTF-8) and try again.',
     };
   }
 
-  if (!extractedText || extractedText.trim().length < 15) {
+  if (!extractedText || extractedText.replace(/\s+/g, '').length < 15) {
     return {
       ok: false,
-      error: 'No readable transaction text was found in this document. Scanned image PDFs aren\'t supported in this prototype — try a digital PDF, CSV export, or our sample statement.',
+      error: isPdf
+        ? 'This PDF looks like a scanned or image-only document with no selectable text. Please upload a digital PDF downloaded from your bank or a CSV export.'
+        : 'This file appears to be empty or has no readable transaction text.',
     };
   }
 
   let items = [];
-  if (lowerName.endsWith('.csv') || extractedText.slice(0, 200).includes(',')) {
+  if (isCsv || extractedText.slice(0, 250).includes(',')) {
     items = parseCsvLines(extractedText);
   }
   if (items.length === 0) {
@@ -286,7 +309,7 @@ export async function parseStatementBuffer(buffer, filename = 'statement.pdf', m
   if (items.length === 0) {
     return {
       ok: false,
-      error: 'We read the document, but couldn\'t recognize any transaction rows (date, description, and amount). Try a standard bank CSV/PDF or use the sample statement to preview extraction.',
+      error: 'We read your statement, but couldn\'t match any transaction rows (date, description, and amount). Try a standard digital bank statement or CSV export.',
       previewText: extractedText.slice(0, 300),
     };
   }

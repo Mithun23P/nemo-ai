@@ -333,8 +333,15 @@ app.get('/api/statements', auth, (req, res) => {
 
 app.post('/api/statements/upload', auth, upload.single('file'), async (req, res) => {
   if (!req.file) {
-    return res.status(400).json({ error: 'Please select a PDF or CSV bank statement file.' });
+    console.warn('[Statement Upload] No file received in request');
+    return res.status(400).json({ error: 'No file received. Please choose a PDF or CSV bank statement.' });
   }
+
+  console.log('[Statement Upload] Received:', {
+    originalname: req.file.originalname,
+    mimetype: req.file.mimetype,
+    size: req.file.size,
+  });
 
   const parsed = await parseStatementBuffer(req.file.buffer, req.file.originalname, req.file.mimetype);
   const now = new Date().toISOString();

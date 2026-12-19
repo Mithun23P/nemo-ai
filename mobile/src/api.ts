@@ -104,24 +104,57 @@ export async function apiRequest<T = any>(
   return data as T;
 }
 
+function inferStatementFileMeta(file: { name?: string; mimeType?: string }) {
+  const rawName = String(file.name || 'statement').trim() || 'statement';
+  const rawMime = String(file.mimeType || '').trim().toLowerCase();
+  const lowerName = rawName.toLowerCase();
+
+  let name = rawName;
+  let type = rawMime;
+
+  const isPdfExt = lowerName.endsWith('.pdf');
+  const isCsvExt = lowerName.endsWith('.csv');
+  const isTxtExt = lowerName.endsWith('.txt');
+
+  if (isPdfExt || (!isCsvExt && !isTxtExt && rawMime === 'application/pdf')) {
+    if (!isPdfExt) name = `${name}.pdf`;
+    // Android often reports missing or application/octet-stream for PDFs
+    if (!type || type === 'application/octet-stream' || type === '*/*') {
+      type = 'application/pdf';
+    }
+  } else if (isCsvExt || rawMime === 'text/csv' || rawMime === 'text/comma-separated-values' || rawMime === 'application/csv') {
+    if (!isCsvExt) name = `${name}.csv`;
+    if (!type || type === 'application/octet-stream' || type === '*/*') {
+      type = 'text/csv';
+    }
+  } else if (!type || type === 'application/octet-stream') {
+    type = 'application/pdf';
+  }
+
+  return { name, type };
+}
+
 export async function uploadStatementFile(file: {
   uri: string;
   name: string;
   mimeType?: string;
   webFile?: File;
 }) {
+  const { name, type } = inferStatementFileMeta(file);
   const form = new FormData();
+
   if (Platform.OS === 'web' && file.webFile) {
-    form.append('file', file.webFile, file.name);
+    form.append('file', file.webFile, name);
   } else if (Platform.OS === 'web') {
     const resp = await fetch(file.uri);
     const blob = await resp.blob();
-    form.append('file', blob, file.name);
+    form.append('file', new File([blob], name, { type }), name);
   } else {
+    // Do NOT set Content-Type header manually so React Native attaches the multipart boundary
     form.append('file', {
       uri: file.uri,
-      name: file.name,
-      type: file.mimeType || 'application/pdf',
+      name,
+      type,
     } as any);
   }
 

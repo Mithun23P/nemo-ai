@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { apiRequest, getApiBaseUrl, getDefaultApiUrl } from '../api';
+import { apiRequest } from '../api';
 import { CURRENCIES } from '../constants';
 import { useApp } from '../context/AppContext';
 import { sendTestReminder } from '../notifications';
@@ -28,7 +28,6 @@ export function SettingsScreen() {
     setEditingOnboarding,
     refreshDashboard,
     updateUserProfile,
-    updateServerUrl,
     logout,
     showToast,
   } = useApp();
@@ -48,8 +47,6 @@ export function SettingsScreen() {
   const [editCurr, setEditCurr] = useState<CurrencyCode>(currency);
 
   const [privacyOpen, setPrivacyOpen] = useState(false);
-  const [serverOpen, setServerOpen] = useState(false);
-  const [serverInput, setServerInput] = useState(getApiBaseUrl());
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -247,17 +244,8 @@ export function SettingsScreen() {
             icon="shield-checkmark-outline"
             title="Privacy & AI transparency"
             subtitle="How Nemo stores and grounds your data"
-            onPress={() => setPrivacyOpen(true)}
-          />
-          <MenuRow
-            icon="server-outline"
-            title="Backend API URL"
-            subtitle={getApiBaseUrl()}
             last
-            onPress={() => {
-              setServerInput(getApiBaseUrl());
-              setServerOpen(true);
-            }}
+            onPress={() => setPrivacyOpen(true)}
           />
         </Card>
 
@@ -302,39 +290,6 @@ export function SettingsScreen() {
             Nemo separates actual statement/manual transactions from onboarding estimates and never invents financial figures. Responses are educational guidance — not licensed financial advice.
           </Text>
         </Card>
-      </SheetModal>
-
-      {/* Server URL Modal (useful when testing on physical phone via LAN IP) */}
-      <SheetModal visible={serverOpen} title="Backend API URL" onClose={() => setServerOpen(false)}>
-        <InputField
-          label="API Server Address"
-          placeholder="https://nemo-ai-backend.onrender.com"
-          value={serverInput}
-          onChangeText={setServerInput}
-          autoCapitalize="none"
-        />
-        <View style={{ gap: 10 }}>
-          <PillButton
-            label="Save & reconnect"
-            onPress={async () => {
-              await updateServerUrl(serverInput.trim());
-              setServerOpen(false);
-              refreshDashboard();
-            }}
-          />
-          <PillButton
-            label="Reset to build default"
-            variant="outline"
-            small
-            onPress={async () => {
-              const def = getDefaultApiUrl();
-              setServerInput(def);
-              await updateServerUrl(def);
-              setServerOpen(false);
-              refreshDashboard();
-            }}
-          />
-        </View>
       </SheetModal>
     </SafeAreaView>
   );

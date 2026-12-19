@@ -26,82 +26,108 @@ export function StatementUploadPanel({
   compact?: boolean;
 }) {
   const { currency, applySnapshot, showToast } = useApp();
-  const [stage, setStage] = useState<'idle' | 'selected' | 'processing' | 'review' | 'error'>('idle');
+  const [stage, setStage] = useState<'idle' | 'processing' | 'review' | 'error'>('idle');
   const [stageLabel, setStageLabel] = useState('');
-  const [selectedFile, setSelectedFile] = useState<{ name: string; size?: number; mimeType?: string; uri: string; webFile?: File } | null>(null);
+  const [activeFileName, setActiveFileName] = useState('');
+  const [activeFileSize, setActiveFileSize] = useState<number | undefined>(undefined);
   const [errorMsg, setErrorMsg] = useState('');
   const [statement, setStatement] = useState<StatementPreview | null>(null);
   const [rows, setRows] = useState<ExtractedTx[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [autoImported, setAutoImported] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
-  const pickFile = async () => {
+  const scanAndApply = async (
+    fileMeta: { name: string; size?: number },
+    uploadFn: () => Promise<StatementPreview>
+  ) => {
+    setActiveFileName(fileMeta.name);
+    setActiveFileSize(fileMeta.size);
+    setStage('processing');
+    setErrorMsg('');
+    setAutoImported(false);
+
+    try {
+      setStageLabel('Uploading statement…');
+      const result = await uploadFn();
+      const extractedRows = result.transactions || [];
+
+      setStageLabel('Updating your transactions & insights…');
+      const confirmed = await apiRequest(`/api/statements/${result.id}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify({ transactions: extractedRows }),
+      });
+
+      if (confirmed.snapshot) applySnapshot(confirmed.snapshot);
+      setStatement({
+        ...result,
+        summary: confirmed.summary || result.summary,
+      });
+      setRows(extractedRows);
+      setAutoImported(true);
+      setStage('review');
+      showToast(`Scanned & added ${confirmed.importedCount ?? extractedRows.length} transactions!`, 'mint');
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to scan this statement. Please try another PDF or CSV.';
+      setErrorMsg(msg);
+      setStage('error');
+      showToast(msg, 'coral');
+    }
+  };
+
+  const pickFileAndScan = async () => {
     try {
       const res = await DocumentPicker.getDocumentAsync({
-        type: ['application/pdf', 'text/csv', 'text/plain', '*/*'],
+        type: ['application/pdf', 'text/csv', 'text/comma-separated-values', '*/*'],
         copyToCacheDirectory: true,
       });
       if (res.canceled || !res.assets?.length) return;
       const asset = res.assets[0];
-      setSelectedFile({
-        name: asset.name,
-        size: asset.size,
-        mimeType: asset.mimeType,
-        uri: asset.uri,
-        webFile: (asset as any).file,
-      });
-      setErrorMsg('');
-      setStage('selected');
-    } catch {
-      setErrorMsg('Could not open file picker. Try again or load the sample statement.');
-      setStage('error');
-    }
-  };
-
-  const runStagesAndParse = async (fn: () => Promise<StatementPreview>) => {
-    setStage('processing');
-    setErrorMsg('');
-    try {
-      setStageLabel('Reading document layout…');
-      await new Promise((r) => setTimeout(r, 380));
-      setStageLabel('Extracting dates, descriptions & amounts…');
-      const result = await fn();
-      setStageLabel('Categorising merchants & spotting subscriptions…');
-      await new Promise((r) => setTimeout(r, 420));
-      setStatement(result);
-      setRows(result.transactions || []);
-      setStage('review');
+      await scanAndApply(
+        { name: asset.name, size: asset.size },
+        () =>
+          uploadStatementFile({
+            uri: asset.uri,
+            name: asset.name,
+            mimeType: asset.mimeType,
+            webFile: (asset as any).file,
+          })
+      );
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to process this document.');
+      const msg = err?.message || 'Could not open file picker. Try again or load the sample statement.';
+      setErrorMsg(msg);
       setStage('error');
+      showToast(msg, 'coral');
     }
-  };
-
-  const processSelected = () => {
-    if (!selectedFile) return;
-    runStagesAndParse(() => uploadStatementFile(selectedFile));
   };
 
   const loadSample = () => {
-    setSelectedFile({
-      name: 'Sample_Bank_Statement.pdf',
-      size: 84210,
-      mimeType: 'application/pdf',
-      uri: '',
-    });
-    runStagesAndParse(() => apiRequest<StatementPreview>('/api/statements/sample', { method: 'POST' }));
+    void scanAndApply(
+      { name: 'Sample_Bank_Statement.pdf', size: 84210 },
+      () => apiRequest<StatementPreview>('/api/statements/sample', { method: 'POST' })
+    );
   };
 
   const updateRow = (id: string, patch: Partial<ExtractedTx>) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+    setAutoImported(false);
   };
 
   const removeRow = (id: string) => {
     setRows((prev) => prev.filter((r) => r.id !== id));
+    setAutoImported(false);
   };
 
-  const confirmImport = async () => {
+  const saveOrFinish = async () => {
     if (!statement) return;
+    if (autoImported) {
+      onImported(rows.length, statement.summary);
+      setStage('idle');
+      setStatement(null);
+      setRows([]);
+      return;
+    }
+
     setConfirming(true);
     try {
       const data = await apiRequest(`/api/statements/${statement.id}/confirm`, {
@@ -109,14 +135,13 @@ export function StatementUploadPanel({
         body: JSON.stringify({ transactions: rows }),
       });
       if (data.snapshot) applySnapshot(data.snapshot);
-      showToast(`Imported ${data.importedCount} transactions!`, 'mint');
+      showToast(`Updated ${data.importedCount} transactions!`, 'mint');
       onImported(data.importedCount, data.summary);
       setStage('idle');
-      setSelectedFile(null);
       setStatement(null);
       setRows([]);
     } catch (err: any) {
-      showToast(err?.message || 'Failed to save transactions', 'coral');
+      showToast(err?.message || 'Failed to update transactions', 'coral');
     } finally {
       setConfirming(false);
     }
@@ -129,8 +154,13 @@ export function StatementUploadPanel({
     return (
       <Card style={styles.centerCard}>
         <NemoMascot mood="thinking" size={compact ? 96 : 118} />
-        <Text style={styles.procTitle}>Scanning your statement</Text>
-        <Text style={styles.procSub}>{stageLabel}</Text>
+        <Text style={styles.procTitle}>Scanning statement…</Text>
+        {activeFileName ? (
+          <Text style={styles.procFile} numberOfLines={1}>
+            {activeFileName}{activeFileSize ? ` · ${formatBytes(activeFileSize)}` : ''}
+          </Text>
+        ) : null}
+        <Text style={styles.procSub}>{stageLabel || 'Reading dates, descriptions & amounts…'}</Text>
         <ActivityIndicator color={colors.mint} style={{ marginTop: 14 }} />
       </Card>
     );
@@ -142,11 +172,11 @@ export function StatementUploadPanel({
         <Card style={styles.summaryCard}>
           <View style={styles.summaryTop}>
             <View style={{ flex: 1 }}>
-              <Badge label="EXTRACTED · REVIEW" tone="mint" />
+              <Badge label={autoImported ? 'SCANNED · IMPORTED' : 'EDITED · UNSAVED'} tone={autoImported ? 'mint' : 'gold'} />
               <Text style={styles.stmtName} numberOfLines={1}>{statement.filename}</Text>
             </View>
-            <Pressable onPress={() => setStage('idle')} hitSlop={8}>
-              <Text style={styles.changeLink}>Change</Text>
+            <Pressable onPress={pickFileAndScan} hitSlop={8}>
+              <Text style={styles.changeLink}>Upload new</Text>
             </Pressable>
           </View>
           <View style={styles.sumMetrics}>
@@ -175,7 +205,7 @@ export function StatementUploadPanel({
           ) : null}
         </Card>
 
-        <Text style={styles.reviewHeading}>Tap any row to edit category, type, or amount</Text>
+        <Text style={styles.reviewHeading}>Tap any row to tweak category, type, or amount</Text>
 
         <View style={{ maxHeight: compact ? 270 : 340 }}>
           <ScrollView nestedScrollEnabled showsVerticalScrollIndicator={false}>
@@ -265,11 +295,11 @@ export function StatementUploadPanel({
         </View>
 
         <PillButton
-          label={`Import ${rows.length} transactions`}
+          label={autoImported ? 'Done' : `Save ${rows.length} updated transactions`}
           icon="checkmark-circle-outline"
           loading={confirming}
-          disabled={rows.length === 0}
-          onPress={confirmImport}
+          disabled={!autoImported && rows.length === 0}
+          onPress={saveOrFinish}
           style={{ marginTop: 14 }}
         />
       </View>
@@ -278,17 +308,13 @@ export function StatementUploadPanel({
 
   return (
     <View>
-      <Pressable onPress={pickFile} style={styles.dropzone}>
+      <Pressable onPress={pickFileAndScan} style={styles.dropzone}>
         <View style={styles.dropIcon}>
           <Ionicons name="cloud-upload-outline" size={30} color={colors.mintDeep} />
         </View>
-        <Text style={styles.dropTitle}>
-          {selectedFile ? selectedFile.name : 'Upload bank statement (PDF or CSV)'}
-        </Text>
+        <Text style={styles.dropTitle}>Upload bank statement (PDF or CSV)</Text>
         <Text style={styles.dropSub}>
-          {selectedFile
-            ? `${selectedFile.size ? formatBytes(selectedFile.size) + ' · ' : ''}Ready to extract transactions`
-            : 'Nemo extracts dates, amounts & categories so you don’t have to type them.'}
+          Nemo scans automatically as soon as you pick a file — dates, amounts & categories updated instantly.
         </Text>
       </Pressable>
 
@@ -299,22 +325,15 @@ export function StatementUploadPanel({
         </Card>
       ) : null}
 
-      {stage === 'selected' && selectedFile ? (
-        <View style={{ marginTop: 12, gap: 10 }}>
-          <PillButton label="Extract transactions" icon="sparkles-outline" onPress={processSelected} />
-          <PillButton label="Choose another file" variant="outline" small onPress={pickFile} />
-        </View>
-      ) : (
-        <View style={{ marginTop: 12, gap: 10 }}>
-          <PillButton label="Choose PDF / CSV file" icon="document-attach-outline" onPress={pickFile} />
-          <PillButton
-            label="Try a sample bank statement"
-            variant="secondary"
-            icon="flash-outline"
-            onPress={loadSample}
-          />
-        </View>
-      )}
+      <View style={{ marginTop: 12, gap: 10 }}>
+        <PillButton label="Choose PDF / CSV file" icon="document-attach-outline" onPress={pickFileAndScan} />
+        <PillButton
+          label="Try a sample bank statement"
+          variant="secondary"
+          icon="flash-outline"
+          onPress={loadSample}
+        />
+      </View>
     </View>
   );
 }
@@ -394,6 +413,13 @@ const styles = StyleSheet.create({
     fontSize: 18,
     color: colors.ink,
     marginTop: 12,
+  },
+  procFile: {
+    fontFamily: fonts.bold,
+    fontSize: 12.5,
+    color: colors.mintDeep,
+    marginTop: 4,
+    maxWidth: '88%',
   },
   procSub: {
     fontFamily: fonts.medium,
