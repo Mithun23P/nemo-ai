@@ -78,7 +78,7 @@ export function StatementUploadPanel({
   const pickFileAndScan = async () => {
     try {
       const res = await DocumentPicker.getDocumentAsync({
-        type: ['application/pdf', 'text/csv', 'text/comma-separated-values', '*/*'],
+        type: ['application/pdf', 'text/csv', 'text/comma-separated-values', 'image/*', '*/*'],
         copyToCacheDirectory: true,
       });
       if (res.canceled || !res.assets?.length) return;
@@ -312,9 +312,9 @@ export function StatementUploadPanel({
         <View style={styles.dropIcon}>
           <Ionicons name="cloud-upload-outline" size={30} color={colors.mintDeep} />
         </View>
-        <Text style={styles.dropTitle}>Upload bank statement (PDF or CSV)</Text>
+        <Text style={styles.dropTitle}>Upload statement (PDF, CSV, or Image)</Text>
         <Text style={styles.dropSub}>
-          Nemo scans automatically as soon as you pick a file — dates, amounts & categories updated instantly.
+          Works with any bank statement, scanned PDF, or screenshot — Nemo auto-scans and updates your numbers instantly.
         </Text>
       </Pressable>
 
@@ -326,7 +326,7 @@ export function StatementUploadPanel({
       ) : null}
 
       <View style={{ marginTop: 12, gap: 10 }}>
-        <PillButton label="Choose PDF / CSV file" icon="document-attach-outline" onPress={pickFileAndScan} />
+        <PillButton label="Choose PDF, CSV, or Image" icon="document-attach-outline" onPress={pickFileAndScan} />
         <PillButton
           label="Try a sample bank statement"
           variant="secondary"

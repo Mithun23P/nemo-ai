@@ -122,8 +122,17 @@ function inferStatementFileMeta(file: { name?: string; mimeType?: string }) {
   const isPdfExt = lowerName.endsWith('.pdf');
   const isCsvExt = lowerName.endsWith('.csv');
   const isTxtExt = lowerName.endsWith('.txt');
+  const isImgExt = /\.(png|jpe?g|webp)$/i.test(lowerName);
 
-  if (isPdfExt || (!isCsvExt && !isTxtExt && rawMime === 'application/pdf')) {
+  if (isImgExt || rawMime.startsWith('image/')) {
+    if (!isImgExt) {
+      const ext = rawMime.includes('png') ? '.png' : rawMime.includes('webp') ? '.webp' : '.jpg';
+      name = `${name}${ext}`;
+    }
+    if (!type || type === 'application/octet-stream' || type === '*/*') {
+      type = lowerName.endsWith('.png') ? 'image/png' : lowerName.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+    }
+  } else if (isPdfExt || (!isCsvExt && !isTxtExt && rawMime === 'application/pdf')) {
     if (!isPdfExt) name = `${name}.pdf`;
     // Android often reports missing or application/octet-stream for PDFs
     if (!type || type === 'application/octet-stream' || type === '*/*') {
@@ -207,7 +216,7 @@ export async function uploadStatementFile(file: {
       method: 'POST',
       body: form,
       isFormData: true,
-      timeoutMs: 60000,
+      timeoutMs: 90000,
     });
   }
 
@@ -219,12 +228,11 @@ export async function uploadStatementFile(file: {
       return await apiRequest('/api/statements/upload', {
         method: 'POST',
         body: JSON.stringify({ filename: name, mimeType: type, base64 }),
-        timeoutMs: 60000,
+        timeoutMs: 90000,
       });
     }
   } catch (err: any) {
-    // If the server responded with a real validation error (e.g. 422 password-protected PDF),
-    // rethrow immediately instead of retrying via multipart.
+    // Only rethrow real validation/auth errors; fall back to multipart XHR on older servers or read glitches.
     if (err instanceof ApiError && (err.status === 422 || err.status === 401 || err.status === 403)) {
       throw err;
     }
@@ -237,5 +245,5 @@ export async function uploadStatementFile(file: {
     name,
     type,
   } as any);
-  return uploadViaXhr(form, 60000);
+  return uploadViaXhr(form, 90000);
 }

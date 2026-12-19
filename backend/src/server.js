@@ -32,11 +32,11 @@ app.use(
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '20mb' }));
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
+  limits: { fileSize: 14 * 1024 * 1024 },
 });
 
 const auth = requireAuth(db);
@@ -406,6 +406,7 @@ app.post('/api/statements/upload', auth, (req, res, next) => {
     fileType: mimetype || 'application/pdf',
     fileSize: size,
     status: 'extracted',
+    parserMode: parsed.parserMode || 'universal',
     summary: parsed.summary,
     transactions: parsed.transactions,
     previewText: parsed.previewText,
